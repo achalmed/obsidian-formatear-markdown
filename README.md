@@ -18,6 +18,22 @@ sintaxis de Obsidian**: `[[enlaces|alias]]`, `![[incrustaciones]]`, `#etiquetas`
 Cada regla de markdownlint se activa o se apaga en los ajustes. `MD018` («#Título» → «# Título») viene apagada porque
 convertiría en título una `#etiqueta` al inicio de línea.
 
+### Los párrafos cortados a un ancho
+
+Un párrafo cortado a mano o por otra herramienta a un ancho fijo queda en una sola línea, también dentro de citas,
+listas y tareas. Como en Obsidian cada salto se ve, no todo salto sobra, y se decide así:
+
+- **Se une** el párrafo cuya línea más larga llega a 70 caracteres, en cuanto una línea, con lo que la sigue, alcanza
+  el 75 % de ese máximo. Un rótulo inicial corto se queda en su línea: `Respuesta:` seguido del párrafo.
+- **No se une** el párrafo de líneas cortas: una dirección, un poema, los datos de un problema.
+- **Nunca se unen**, en ningún modo: los saltos duros (dos espacios, `\` o `<br>` al final), el título de un callout,
+  las líneas de un campo de Dataview, solo etiquetas, un `^bloque`, un `[[enlace]]` o `![[incrustación]]` solos o una
+  fila de tabla, lo que empieza como lista tras dos puntos (`Son:` + `4. algo`), y los párrafos con `$$`, `%%` o
+  plantillas.
+
+Si quieres otra cosa, en los ajustes están «Unir todos los párrafos» (también los de líneas cortas) y «Dejarlas como
+están».
+
 ## Cómo se usa
 
 | | |
@@ -38,8 +54,9 @@ Después de formatear, el complemento compara el antes y el después. Si cambió
 - la cursiva, la negrita, el tachado, el código en línea y los enlaces tal como los lee CommonMark + GFM (micromark):
   Prettier puede cambiar `*x*` por `_x_`, pero no lo que se ve;
 - el contenido de los bloques de código (salvo los espacios al final de línea) y el frontmatter;
-- los saltos de línea dentro de los párrafos, que en Obsidian se ven: Prettier une a veces dos líneas, por ejemplo
-  «texto» seguido de «4. algo», para que no parezca una lista.
+- el título de los callouts, que «Cortar en el ancho de línea» podría mezclar con el cuerpo;
+- los saltos de línea dentro de los párrafos que no se unieron a propósito: Prettier une a veces dos líneas, por
+  ejemplo «texto» seguido de «4. algo», para que no parezca una lista.
 
 Además, los `$` que para Obsidian no son fórmulas (`US$ 45`) se ocultan mientras se formatea: Prettier los leería
 como fórmula y desordenaría el énfasis de alrededor. Y el formato se repite hasta que no cambia, así que formatear dos
@@ -48,14 +65,14 @@ veces da lo mismo que una.
 Las plantillas (Templater `<% %>`, Nunjucks `{% %}` y `{{ variable }}` como las de Zotero Integration) se omiten por
 defecto.
 
-Usado sobre 365 notas reales: 362 formateadas e idénticas a lo que da el núcleo en Node, 3 sin tocar por la red de
-seguridad (énfasis ambiguo junto a `$`, líneas de párrafo que empiezan con un número) y ninguna cambia en una segunda
-pasada.
+Usado sobre 522 notas reales: 507 formateadas, 3 plantillas omitidas y 12 sin tocar por la red de seguridad (énfasis
+ambiguo junto a `$`, líneas de párrafo que empiezan con un número, código dentro de listas). Solo una cambia en una
+segunda pasada: la sangría de una lista muy anidada, sea cual sea el modo de las líneas.
 
 ## Ajustes
 
 - Formatear al guardar · omitir plantillas · carpetas ignoradas.
-- Prettier sí o no · líneas de los párrafos (dejarlas, unir cada párrafo, cortar en el ancho) · ancho de línea ·
+- Prettier sí o no · líneas de los párrafos (unir los ajustados, unir todos, dejarlas, cortar en el ancho) · ancho de línea ·
   tablas (alinear si caben, alinear siempre, compactas) · cursiva `*` o `_` · sangría como el editor de Obsidian
   (tabulador y ancho) · formatear también el frontmatter.
 - Cada regla de corrección de markdownlint.

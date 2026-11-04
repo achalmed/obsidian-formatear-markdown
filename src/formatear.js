@@ -1,12 +1,13 @@
 /**
  * formatear.js — el núcleo del formateador: texto Markdown de entrada, texto formateado de salida, sin Obsidian.
  *
- * Tres pasos, como un formateador de editor (Prettier en VS Code o Positron), más una red de seguridad:
+ * Cuatro pasos, como un formateador de editor (Prettier en VS Code o Positron), más una red de seguridad:
  *   1. corregir   markdownlint aplica sus arreglos (marcadores de lista, espacios en el énfasis, líneas en blanco…);
  *                 va primero porque Prettier no repara `** negrita **` y separa en listas distintas `*`, `+` y `-`
- *   2. formatear  Prettier (parser markdown) deja la forma canónica: tablas alineadas, sangrías, líneas en blanco
- *   3. estilo     markdownlint otra vez, solo para el carácter del énfasis (Prettier escribe `_cursiva_`)
- *   4. verificar  comparar antes y después lo que el formato nunca debe tocar (palabras, enlaces, etiquetas, código,
+ *   2. unir       quita los saltos de línea de los párrafos ajustados a un ancho, sin tocar la sintaxis de Obsidian
+ *   3. formatear  Prettier (parser markdown) deja la forma canónica: tablas alineadas, sangrías, líneas en blanco
+ *   4. estilo     markdownlint otra vez, solo para el carácter del énfasis (Prettier escribe `_cursiva_`)
+ *   5. verificar  comparar antes y después lo que el formato nunca debe tocar (palabras, enlaces, etiquetas, código,
  *                 frontmatter, sintaxis de Obsidian); si algo cambió, se devuelve el original y el motivo
  */
 import * as prettier from "prettier/standalone";
@@ -14,7 +15,7 @@ import * as pluginMarkdown from "prettier/plugins/markdown";
 import * as pluginYaml from "prettier/plugins/yaml";
 import { lint } from "markdownlint/sync";
 import { applyFixes } from "markdownlint";
-import { micromark } from "micromark";
+import { micromark, parse, postprocess, preprocess } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
 /** Reglas de markdownlint que se corrigen solas, con lo que hacen; `activa` es el valor por defecto. */
@@ -47,7 +48,7 @@ export const REGLAS = {
 export const PREDETERMINADO = {
     reglas: Object.fromEntries(Object.entries(REGLAS).map(([k, v]) => [k, v.activa])),
     prettier: true,
-    ajusteDeLineas: "preserve",   // preserve · never (une las líneas de cada párrafo) · always (corta en anchoDeLinea)
+    ajusteDeLineas: "unir",       // unir (los párrafos ajustados a un ancho) · never (todos) · preserve · always (corta en anchoDeLinea)
     anchoDeLinea: 100,
     enfasis: "asterisk",          // asterisk (*cursiva*) · underscore (_cursiva_)
     sangriaConTabulador: false,
@@ -62,6 +63,8 @@ const PLANTILLA = /<%|\{%-?\s|\{\{\s*[A-Za-z_][\w.]*(?:\s*\|[^{}\n]*)?\s*\}\}/;
 export const esPlantilla = (texto) => PLANTILLA.test(texto);
 
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+
+const contar = (texto, rx) => (texto.match(rx) || []).length;
 
 /**
  * Prettier alinea siempre las columnas de las tablas (solo las compacta al unir párrafos), y con celdas largas el
@@ -90,6 +93,109 @@ function compactarTablas(texto, op) {
         i = j - 1;
     }
     return lineas.join("\n");
+}
+
+// ── unir los párrafos ────────────────────────────────────────────────────────────────────────────────────────────
+// Prettier con `proseWrap: "never"` lee el callout, el campo de Dataview y el comentario como texto corriente:
+// `> [!note]` + `> cuerpo` da `> [!note] cuerpo` (el cuerpo pasa a ser el título), y `a:: 1` + `b:: 2`, un solo campo.
+// Por eso los párrafos se unen aquí, con los eventos de micromark, y a Prettier se le pide que preserve.
+//
+// En Obsidian cada salto se ve, así que no todo salto sobra: en «Respuesta:» + «Jhon.» o «Jr. Lima 123» + «Ayacucho»
+// es intencional. El salto de un párrafo ajustado se reconoce por el ancho: la línea llega casi al máximo del párrafo.
+const ANCHO_DE_AJUSTE = 70;       // un párrafo cuya línea más larga no llega a esto no está ajustado a un ancho
+const PROPORCION_DE_AJUSTE = 0.75; // cuánto del máximo debe alcanzar una línea (con lo que sigue) para ser ajuste
+
+const PREFIJOS_DE_LINEA = new Set(["blockQuotePrefix", "blockQuoteMarker", "blockQuotePrefixWhitespace", "linePrefix", "listItemIndent"]);
+const SALTOS_DUROS = new Set(["hardBreakTrailing", "hardBreakEscape"]);
+
+const CALLOUT = /^\[![\w-]+\][+-]?/;
+/** Líneas que van solas, antes y después: campo de Dataview, solo etiquetas, id de bloque, enlace o incrustación
+ * sola y fila de tabla. */
+const LINEA_PROPIA = /^(?:[\p{L}\p{N}_][\p{L}\p{N}_ -]*::|(?:#[\p{L}\p{N}_/-]+[ \t]*)+$|\^[\w-]+$|!?\[\[[^\]]*\]\]$|\|)/u;
+/** Tras «:», una línea que empieza con número parece una lista; sin él es prosa cortada ante «2024) y con…». */
+const PARECE_LISTA = /^\d{1,3}[.)](?:[ \t]|$)/;
+const BR_AL_FINAL = /<br[ \t]*\/?>$/i;
+/** Lo primero de una línea, que no se corta: un enlace o un código en línea enteros, o una palabra. */
+const PRIMERA_PIEZA = /^(?:!?\[[^\]]*\]\([^)]*\)|`[^`]*`|\S+)/;
+
+const ancho = (linea) => [...linea].length;
+
+/** Las líneas de un párrafo, sin los prefijos de cita y sangría: [{ inicio, fin, duro }] en desplazamientos del texto. */
+function lineasDelParrafo(eventos, i, cuerpo) {
+    const parrafo = eventos[i][1];
+    const lineas = [];
+    let inicio = parrafo.start.offset;
+    let j = i + 1;
+    for (; eventos[j][1] !== parrafo; j++) {
+        const [tipo, token] = eventos[j];
+        if (tipo !== "enter" || token.type !== "lineEnding") continue;
+        let fin = token.start.offset;
+        while (fin > inicio && /[ \t]/.test(cuerpo[fin - 1])) fin--;
+        lineas.push({ inicio, fin, duro: SALTOS_DUROS.has(eventos[j - 1][1].type) });
+        let k = j + 2;
+        while (eventos[k][1] !== parrafo && PREFIJOS_DE_LINEA.has(eventos[k][1].type)) k++;
+        inicio = eventos[k][1] === parrafo ? parrafo.end.offset : eventos[k][1].start.offset;
+    }
+    lineas.push({ inicio, fin: parrafo.end.offset, duro: false });
+    return lineas;
+}
+
+/**
+ * Une las líneas de cada párrafo, según `op.ajusteDeLineas`: `unir` solo si el párrafo está ajustado a un ancho,
+ * `never` todos. En ambos se quedan los saltos duros, el título de los callouts, las líneas que van solas y todo
+ * párrafo con fórmulas de bloque, comentarios o plantillas, o dentro de un `$$` o un `%%` abiertos.
+ */
+export function unirParrafos(texto, op = PREDETERMINADO) {
+    const frontmatter = (texto.match(FRONTMATTER) || [""])[0];
+    const cuerpo = texto.slice(frontmatter.length);
+    // micromark se salta la marca de orden de bytes sin contarla en sus desplazamientos.
+    const desfase = cuerpo[0] === "﻿" ? 1 : 0;
+    const eventos = postprocess(parse({ extensions: [gfm()] }).document().write(preprocess()(cuerpo.slice(desfase), "utf8", true)));
+    const fuente = cuerpo.slice(desfase);
+    const cortes = [];
+    let formula = false;
+    let comentario = false;
+    eventos.forEach(([tipo, token], i) => {
+        if (tipo !== "enter" || token.type !== "paragraph") return;
+        const crudo = fuente.slice(token.start.offset, token.end.offset);
+        const limpio = crudo.replace(/`[^`\n]*`/g, "");
+        const formulas = contar(limpio, /(?<!\\)\$\$/g);
+        const comentarios = contar(limpio, /%%/g);
+        const omitir = formula || comentario || formulas || comentarios || PLANTILLA.test(crudo);
+        if (formulas % 2) formula = !formula;
+        if (comentarios % 2) comentario = !comentario;
+        if (omitir || token.start.line === token.end.line) return;
+
+        const lineas = lineasDelParrafo(eventos, i, fuente);
+        const textos = lineas.map((l) => fuente.slice(l.inicio, l.fin));
+        const maximo = Math.max(...textos.map(ancho));
+        const todos = op.ajusteDeLineas === "never";
+        if (!todos && maximo < ANCHO_DE_AJUSTE) return;
+        // El ancho se acumula: tras la primera línea de ajuste, lo que siga en el párrafo es parte del mismo texto.
+        // Así, una vez unido, volver a formatear no une nada más.
+        let acumulado = ancho(textos[0]);
+        for (let n = 1; n < lineas.length; n++) {
+            const antes = textos[n - 1];
+            const siguiente = textos[n];
+            const pieza = (siguiente.match(PRIMERA_PIEZA) || [""])[0];
+            const propia = LINEA_PROPIA.test(antes) || LINEA_PROPIA.test(siguiente) || BR_AL_FINAL.test(antes) || (antes.endsWith(":") && PARECE_LISTA.test(siguiente));
+            const titulo = n === 1 && CALLOUT.test(antes);
+            const ajustada = todos || acumulado + 1 + ancho(pieza) >= maximo * PROPORCION_DE_AJUSTE;
+            if (lineas[n - 1].duro || propia || titulo || !ajustada) {
+                acumulado = ancho(siguiente);
+                continue;
+            }
+            cortes.push({ desde: lineas[n - 1].fin, hasta: lineas[n].inicio });
+            acumulado += 1 + ancho(siguiente);
+        }
+    });
+    let salida = "";
+    let i = 0;
+    for (const { desde, hasta } of cortes) {
+        salida += fuente.slice(i, desde) + " ";
+        i = hasta;
+    }
+    return frontmatter + cuerpo.slice(0, desfase) + salida + fuente.slice(i);
 }
 
 // markdownlint corrige en una pasada sobre la estructura original: `* a` `+ b` son dos listas y MD032 las separaría
@@ -137,7 +243,6 @@ export function revisar(texto) {
 
 // ── red de seguridad ─────────────────────────────────────────────────────────────────────────────────────────────
 
-const contar = (texto, rx) => (texto.match(rx) || []).length;
 const frontmatterDe = (texto) => (texto.match(FRONTMATTER) || [""])[0].trimEnd();
 
 /**
@@ -183,7 +288,7 @@ const enlaces = (texto) =>
 /**
  * La primera palabra de cada línea con texto, fuera del código. En Obsidian cada salto de línea dentro de un párrafo
  * se ve (sin «saltos de línea estrictos»), y Prettier une a veces dos líneas (p. ej. «texto\n4. algo», para que no
- * parezca lista): con `ajusteDeLineas: "preserve"`, toda línea debe seguir empezando una línea.
+ * parezca lista): toda línea que no se unió a propósito debe seguir empezando una línea.
  */
 const iniciosDeLinea = (texto) =>
     leerBloques(texto)
@@ -212,6 +317,7 @@ const INVARIANTES = [
     ["las órdenes de Templater <% %>", (t) => contar(t, /<%/g) + "·" + contar(t, /%>/g)],
     ["los campos de Dataview ::", (t) => contar(sinCodigo(t), /::/g)],
     ["los callouts [!…]", (t) => contar(sinCodigo(t), /\[![\w-]+\]/g)],
+    ["los títulos de los callouts", (t) => (sinCodigo(t).match(/^[ \t>]*\[![\w-]+\].*$/gm) || []).map((c) => c.replace(/^[ \t>]*/, "").trimEnd()).join("\n")],
     ["las casillas de tarea", (t) => (t.match(/^[ \t>]*(?:[-*+]|\d+[.)])[ \t]+\[(.)\]/gm) || []).map((c) => c.slice(-2, -1)).join("")],
     ["las notas al pie [^…]", (t) => contar(sinCodigo(t), /\[\^[^\]\n]+\]/g)],
     ["los bloques de código", (t) => bloquesDeCodigo(t).join("\n\u0000\n")],
@@ -224,13 +330,20 @@ const INVARIANTES = [
  */
 export function verificar(antes, despues, op = PREDETERMINADO, referencia = antes) {
     const fallos = [];
+    const ajuste = op.ajusteDeLineas || "preserve";
+    // Con Prettier apagado no se une nada. Si se une, las palabras se comparan con el texto ya unido: «(Autor,» +
+    // «2024) y…» deja de empezar línea, y `palabras` ignora los números que parecen de lista solo al inicio de línea.
+    const une = ajuste !== "preserve" && ajuste !== "always" && op.prettier !== false;
     for (const [que, extraer] of INVARIANTES) {
         if (que === "las #etiquetas" && op.reglas && op.reglas.MD018) continue;   // MD018 convierte #Título en título
-        const base = extraer === enLinea ? referencia : antes;
+        const base = extraer === enLinea ? referencia : extraer === palabras && une ? unirParrafos(ocultarDolares(antes), op) : antes;
         if (String(extraer(base)) !== String(extraer(despues))) fallos.push(que);
     }
-    if ((op.ajusteDeLineas || "preserve") === "preserve" && iniciosDeLinea(antes) !== iniciosDeLinea(despues))
-        fallos.push("los saltos de línea dentro de los párrafos");
+    if (ajuste !== "always") {
+        // Se espera lo que `unirParrafos` deja, y ningún salto más.
+        const esperado = une ? unirParrafos(ocultarDolares(referencia), op) : antes;
+        if (iniciosDeLinea(esperado) !== iniciosDeLinea(despues)) fallos.push("los saltos de línea dentro de los párrafos");
+    }
     if (!op.frontmatter && frontmatterDe(antes) !== frontmatterDe(despues)) fallos.push("el frontmatter");
     return fallos;
 }
@@ -265,11 +378,13 @@ async function pasada(texto, op) {
         corregidos += paso.corregidos;
     }
     if (op.prettier) {
+        const corta = op.ajusteDeLineas === "always";
+        if (!corta && op.ajusteDeLineas !== "preserve") texto = unirParrafos(texto, op);
         // Sin el complemento de YAML, Prettier copia el frontmatter tal cual.
         texto = await prettier.format(texto, {
             parser: "markdown",
             plugins: op.frontmatter ? [pluginMarkdown, pluginYaml] : [pluginMarkdown],
-            proseWrap: op.ajusteDeLineas,
+            proseWrap: corta ? "always" : "preserve",
             printWidth: op.anchoDeLinea,
             useTabs: op.sangriaConTabulador,
             tabWidth: op.anchoDeTabulador,

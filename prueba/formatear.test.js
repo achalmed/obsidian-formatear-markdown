@@ -1,7 +1,7 @@
 // prueba/formatear.test.js — el núcleo del formateador, sin Obsidian: `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatear, verificar, revisar } from "../src/formatear.js";
+import { formatear, verificar, revisar, unirParrafos } from "../src/formatear.js";
 
 const f = async (texto, op) => {
     const r = await formatear(texto, op);
@@ -86,6 +86,99 @@ test("conserva los saltos de línea de Windows", async () => {
 
 test("une las líneas de cada párrafo si se pide", async () => {
     assert.equal(await f("una\nsola\nidea\n", { ajusteDeLineas: "never" }), "una sola idea\n");
+});
+
+const L = "palabra ".repeat(12).trim(); // 95 caracteres: una línea de un párrafo ajustado a un ancho
+
+test("por defecto une los párrafos ajustados a un ancho", async () => {
+    assert.equal(await f(`${L}\n${L}\n${L}\ncierre.\n`), `${L} ${L} ${L} cierre.\n`);
+    assert.equal(await f(`**Propósito.** ${L}\n[un enlace](a.md) y ${L}\n`), `**Propósito.** ${L} [un enlace](a.md) y ${L}\n`);
+});
+
+test("une dentro de citas, listas y tareas, sin dejar los prefijos en medio", async () => {
+    assert.equal(await f(`> ${L}\n> ${L}\n`), `> ${L} ${L}\n`);
+    assert.equal(await f(`- ${L}\n  ${L}\n- otro\n`), `- ${L} ${L}\n- otro\n`);
+    assert.equal(await f(`- [ ] ${L}\n      ${L}\n`), `- [ ] ${L} ${L}\n`);
+    assert.equal(unirParrafos(`- ${L}\n  > ${L}\n  > ${L}\n`), `- ${L}\n  > ${L} ${L}\n`);
+});
+
+test("une aunque la línea sea corta porque lo que sigue no cabía", async () => {
+    const enlace = `[un enlace muy largo de varias palabras](../carpeta-con-nombre-largo/archivo-con-nombre-largo.md)`;
+    assert.equal(await f(`${L}\nver ${L}\nver\n${enlace}.\n`), `${L} ver ${L} ver ${enlace}.\n`);
+});
+
+test("no une las líneas cortas intencionales", async () => {
+    for (const t of ["una\nsola\nidea\n", "Jr. Lima 123\nAyacucho\nPerú\n", "P=$32,000.00\ni= 4,8% trimestral\nn= 12 trimestres\n"])
+        assert.equal(await f(t), t);
+    assert.equal(await f(`Respuesta:\n${L}\n${L}\n`), `Respuesta:\n${L} ${L}\n`, "el rótulo corto sigue en su línea");
+});
+
+test("no une lo que en Obsidian necesita su propia línea", async () => {
+    const conservar = [
+        `> [!note]\n> ${L}\n`,
+        `> [!tip]- Título\n> ${L}\n`,
+        `autor:: ${L}\nfecha:: ${L}\n`,
+        `${L}\n#etiqueta #otra\n`,
+        `${L}\n^bloque\n`,
+        `![[a.png]]\n${L}\n`,
+        `${L}  \n${L}\n`,
+        `${L}\\\n${L}\n`,
+        `${L}<br>\n${L}\n`,
+    ];
+    for (const t of conservar) {
+        assert.equal(await f(t), t);
+        assert.equal(await f(t, { ajusteDeLineas: "never" }), t, "tampoco al unirlo todo");
+    }
+    assert.equal(await f(`> [!note] Título\n> ${L}\n> ${L}\n`), `> [!note] Título\n> ${L} ${L}\n`, "el cuerpo sí se une");
+});
+
+test("no une fórmulas, comentarios ni plantillas, aunque ocupen varios párrafos", () => {
+    const iguales = [
+        `$$\n${L}\n${L}\n$$\n`,
+        `%%\n${L}\n${L}\n%%\n`,
+        `%%\n${L}\n\n${L}\n${L}\n\n${L}\n%%\n`,
+        `$$\n${L}\n\n${L}\n${L}\n$$\n`,
+        `${L} <% tp.date.now() %>\n${L}\n`,
+        `${L} {{ variable }}\n${L}\n`,
+    ];
+    for (const t of iguales) assert.equal(unirParrafos(t), t);
+    assert.equal(unirParrafos(`%%oculto%%\n\n${L}\n${L}\n`), `%%oculto%%\n\n${L} ${L}\n`, "un comentario cerrado no afecta a lo siguiente");
+    assert.equal(unirParrafos("`%%` y\n\n" + `${L}\n${L}\n`), "`%%` y\n\n" + `${L} ${L}\n`, "un %% en código no abre comentario");
+});
+
+test("no une el frontmatter, el código, las tablas ni los títulos", async () => {
+    const t = `---\ntitulo: ${L}\n\nb: ${L}\nc: ${L}\n---\n\n\`\`\`\n${L}\n${L}\n\`\`\`\n\n    ${L}\n    ${L}\n\n| a |\n| --- |\n| ${L} |\n| ${L} |\n`;
+    assert.equal(unirParrafos(t), t);
+    const fm = `---\na: 1\n---\n\n${L}\n${L}\n`;
+    assert.equal(unirParrafos(fm), `---\na: 1\n---\n\n${L} ${L}\n`);
+    assert.equal(unirParrafos(`﻿${L}\n${L}\n`), `﻿${L} ${L}\n`, "la marca de orden de bytes no descuadra");
+});
+
+test("unir no toca nada con Prettier apagado ni con preserve", async () => {
+    const t = `${L}\n${L}\n`;
+    assert.equal(await f(t, { prettier: false }), t);
+    assert.equal(await f(t, { ajusteDeLineas: "preserve" }), t);
+});
+
+test("unir es idempotente y conserva los saltos de Windows", async () => {
+    const t = `Respuesta:\n${L}\n${L}\ncorta\nfin.\n\n> [!note]\n> ${L}\n> ${L}\n`;
+    const una = await f(t);
+    assert.equal(una, `Respuesta:\n${L} ${L} corta fin.\n\n> [!note]\n> ${L} ${L}\n`);
+    assert.equal(await f(una), una);
+    assert.equal(await f(`${L}\r\n${L}\r\n`), `${L} ${L}\r\n`);
+});
+
+test("une aunque la línea siguiente empiece con un número, si es prosa cortada", async () => {
+    assert.equal(await f(`${L} (Autor,\n2024) y con ${L}\n`), `${L} (Autor, 2024) y con ${L}\n`);
+    assert.equal(await f(`${L} etapa\n8. Después, ${L}\n`), `${L} etapa 8. Después, ${L}\n`);
+    assert.equal(unirParrafos(`${L}:\n4. uno\n5. dos\n`), `${L}:\n4. uno\n5. dos\n`, "tras dos puntos parece una lista");
+});
+
+test("cortar en el ancho no se come el título de un callout", async () => {
+    const t = "> [!tip] Título\n> cuerpo\n";
+    const r = await formatear(t, { ajusteDeLineas: "always" });
+    assert.ok(r.error && r.error.includes("títulos de los callouts"), r.error);
+    assert.equal(r.texto, t);
 });
 
 test("usa _ para la cursiva si se pide", async () => {

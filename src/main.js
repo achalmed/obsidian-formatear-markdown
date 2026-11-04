@@ -300,9 +300,9 @@ class PestanaFormatear extends PluginSettingTab {
             .addToggle((t) => t.setValue(a.prettier).onChange(async (v) => ((a.prettier = v), await guardar())));
         new Setting(containerEl)
             .setName("Líneas de los párrafos")
-            .setDesc("«Unir» quita los saltos de línea dentro de cada párrafo. Ojo: en Obsidian, sin «saltos de línea estrictos», cada salto se ve.")
+            .setDesc("«Unir los ajustados» quita los saltos de los párrafos cortados a un ancho y deja las líneas cortas intencionales. «Unir todos» los quita siempre. Ninguno toca callouts, campos de Dataview, fórmulas, comentarios ni los saltos duros.")
             .addDropdown((d) =>
-                d.addOptions({ preserve: "Dejarlas como están", never: "Unir cada párrafo en una línea", always: "Cortar en el ancho de línea" })
+                d.addOptions({ unir: "Unir los ajustados a un ancho", never: "Unir todos los párrafos", preserve: "Dejarlas como están", always: "Cortar en el ancho de línea" })
                     .setValue(a.ajusteDeLineas)
                     .onChange(async (v) => ((a.ajusteDeLineas = v), await guardar())),
             );
