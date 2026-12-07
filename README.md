@@ -1,4 +1,8 @@
-# Formatear Markdown
+---
+tipo: readme
+estado: activo
+---
+# obsidian-formatear-markdown/ — Formatear Markdown, el complemento que formatea y corrige notas con Prettier y markdownlint
 
 Complemento de Obsidian que **formatea y corrige** notas Markdown como lo hace un editor de código (VS Code, Positron)
 con Prettier, más las correcciones de [markdownlint](https://github.com/DavidAnson/markdownlint), **sin romper la
