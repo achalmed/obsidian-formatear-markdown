@@ -9,6 +9,10 @@ con Prettier, más las correcciones de [markdownlint](https://github.com/DavidAn
 sintaxis de Obsidian**: `[[enlaces|alias]]`, `![[incrustaciones]]`, `#etiquetas`, callouts, `==resaltado==`,
 `%%comentarios%%`, `$fórmulas$`, campos de Dataview y plantillas.
 
+![Las órdenes del complemento: las órdenes en la paleta de Obsidian: «Revisar el documento» informa los problemas de Markdown sin tocar el archivo; las demás formatean el documento, la carpeta o el vault entero](docs/capturas/ordenes.png)
+
+Todas las capturas del proyecto, en [docs/capturas.md](docs/capturas.md).
+
 ## Qué hace
 
 | corrige (markdownlint) | formatea (Prettier) |
